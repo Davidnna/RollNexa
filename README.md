@@ -1,6 +1,6 @@
-# RollNexa 1.2.0
+# RollNexa 1.2.1
 
-**Version 1.2.0 streamlines account provisioning for students and lecturers, adds controlled creation of additional system administrators, and exposes the secure one-time first-administrator setup from the login page.**
+**Version 1.2.1 fixes account updates for legacy users without an email address while preserving the institutional-credential and administrator-provisioning features introduced in 1.2.0.**
 
 **Academic management and dual-verification attendance.**
 
@@ -416,7 +416,7 @@ The Dockerfile builds the React application, installs Python dependencies, downl
 Build locally:
 
 ```bash
-docker build -t rollnexa:1.2.0 .
+docker build -t rollnexa:1.2.1 .
 ```
 
 Before deploying to Render:
@@ -456,7 +456,7 @@ npm --prefix frontend run typecheck
 npm --prefix frontend run build
 ```
 
-Build the container with `docker build -t rollnexa:1.2.0 .`. The repository currently pins direct frontend dependencies in `frontend/package.json` but does not include a generated `package-lock.json`; generate and commit one through the hosted CI artifact or a network-enabled dependency-resolution environment to make transitive frontend dependency resolution reproducible.
+Build the container with `docker build -t rollnexa:1.2.1 .`. The repository currently pins direct frontend dependencies in `frontend/package.json` but does not include a generated `package-lock.json`; generate and commit one through the hosted CI artifact or a network-enabled dependency-resolution environment to make transitive frontend dependency resolution reproducible.
 
 - Keep the production database and biometric encryption key backed up under separate access controls.
 - Production defaults enforce HTTPS redirects and one-year HSTS. `/healthz` and `/readyz` are exempt from Django's redirect so Render health probes can reach them; the application routes are not exempt.
@@ -555,6 +555,18 @@ Version 1.1.6 corrected the programme-validation test to pass the bound form fro
 The 1.1.7 deployment built successfully and Gunicorn logged that it was listening on `0.0.0.0:10000`, but Render's port scan timed out without detecting an open port. Inspection found that the Dockerfile still declared `EXPOSE 8000` and defaulted `PORT` to `8000`, while the Render runtime injected `PORT=10000`. Version 1.1.8 aligns the Docker image's `PORT` default, `EXPOSE` declaration, entrypoint fallback and Render Blueprint setting on port `10000`. A CI regression check now verifies that these four settings remain aligned. No application code, database schema, stored records or biometric encryption settings are changed; no database migration is required.
 
 The source-level checks confirm that the configuration is internally consistent. A successful hosted deployment must still be confirmed by Render detecting port `10000`, completing the `/readyz` health check and reporting the service live.
+
+### Version 1.2.1 — Legacy account update compatibility
+
+- Account updates now remain valid for older student and lecturer accounts that were created before email addresses became mandatory.
+- Existing email addresses remain required during updates and cannot be cleared accidentally.
+- Administrators can add an email address to a legacy account that does not already have one.
+- Institutional-number changes continue to synchronise the username without resetting the existing password.
+- No database migration or stored-record transformation is required.
+
+Git commit message:
+
+`Fix account updates for legacy users without email addresses`
 
 ### Version 1.2.0 — Institutional credentials and administrator provisioning
 

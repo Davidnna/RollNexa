@@ -177,6 +177,10 @@ class AdminUpdateAccountForm(forms.Form):
         })
         kwargs["initial"] = initial
         super().__init__(*args, **kwargs)
+        # Older accounts may predate mandatory email collection. Keep their
+        # existing blank email valid during unrelated partial updates, while
+        # continuing to require an email for accounts that already have one.
+        self.fields["email"].required = bool(user.email)
         self.fields["department"].queryset = Department.objects.filter(
             is_active=True, faculty__is_active=True
         ).select_related("faculty").order_by("name")
@@ -190,8 +194,8 @@ class AdminUpdateAccountForm(forms.Form):
             self.fields["current_level"].disabled = True
 
     def clean_email(self):
-        email = self.cleaned_data["email"].strip().lower()
-        if User.objects.filter(email__iexact=email).exclude(pk=self.user.pk).exists():
+        email = (self.cleaned_data.get("email") or "").strip().lower()
+        if email and User.objects.filter(email__iexact=email).exclude(pk=self.user.pk).exists():
             raise forms.ValidationError("An account with this email address already exists.")
         return email
 
