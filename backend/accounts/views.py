@@ -7,7 +7,7 @@ from django.contrib.auth import get_user_model, login
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.views import PasswordChangeView
 from django.core.paginator import Paginator
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Count, Q
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
@@ -30,6 +30,9 @@ def system_admin_required(view_func):
     def wrapped(request, *args, **kwargs):
         if not request.user.is_superuser:
             return render(request, "accounts/access_denied.html", status=403)
+        profile = getattr(request.user, "profile", None)
+        if profile and profile.must_change_password:
+            return redirect("password_change")
         return view_func(request, *args, **kwargs)
     return wrapped
 
@@ -53,10 +56,9 @@ def admin_dashboard(request):
         "lecturer_count": UserProfile.objects.filter(role=UserProfile.ROLE_LECTURER).count(),
         "active_count": User.objects.filter(is_active=True, is_superuser=False).count(),
         "inactive_count": User.objects.filter(is_active=False, is_superuser=False).count(),
+        "administrator_count": User.objects.filter(is_superuser=True).count(),
         "recent_users": (
-            User.objects.filter(is_superuser=False)
-            .select_related("profile")
-            .order_by("-date_joined")[:6]
+            User.objects.select_related("profile").order_by("-date_joined")[:6]
         ),
     }
     return render(request, "accounts/admin_dashboard.html", context)
@@ -97,8 +99,7 @@ def lecturer_dashboard(request):
 @system_admin_required
 def user_list(request):
     users = (
-        User.objects.filter(is_superuser=False)
-        .select_related("profile", "profile__department", "profile__programme")
+        User.objects.select_related("profile", "profile__department", "profile__programme")
         .order_by("last_name", "first_name", "username")
     )
 
@@ -118,8 +119,10 @@ def user_list(request):
             | Q(profile__programme__name__icontains=search)
         )
 
-    if role in {UserProfile.ROLE_STUDENT, UserProfile.ROLE_LECTURER}:
-        users = users.filter(profile__role=role)
+    if role == UserProfile.ROLE_ADMIN:
+        users = users.filter(is_superuser=True)
+    elif role in {UserProfile.ROLE_STUDENT, UserProfile.ROLE_LECTURER}:
+        users = users.filter(profile__role=role, is_superuser=False)
 
     if status == "active":
         users = users.filter(is_active=True)
@@ -215,52 +218,76 @@ def lecturer_profile_detail(request, profile_id):
 @require_http_methods(["GET", "POST"])
 def user_create(request):
     initial = {}
-    if request.method == "GET" and request.GET.get("role") == UserProfile.ROLE_LECTURER:
-        initial["role"] = UserProfile.ROLE_LECTURER
+    requested_role = request.GET.get("role")
+    if request.method == "GET" and requested_role in {
+        UserProfile.ROLE_STUDENT,
+        UserProfile.ROLE_LECTURER,
+        UserProfile.ROLE_ADMIN,
+    }:
+        initial["role"] = requested_role
     form = AdminCreateAccountForm(request.POST or None, initial=initial)
     if request.method == "POST" and form.is_valid():
-        temporary_password = secrets.token_urlsafe(14)
-        with transaction.atomic():
-            user = User.objects.create_user(
-                username=form.cleaned_data["username"],
-                email=form.cleaned_data["email"],
-                first_name=form.cleaned_data["first_name"].strip(),
-                last_name=form.cleaned_data["last_name"].strip(),
-                password=temporary_password,
+        role = form.cleaned_data["role"]
+        username = form.cleaned_data["username"]
+        temporary_password = (
+            secrets.token_urlsafe(18)
+            if role == UserProfile.ROLE_ADMIN
+            else form.cleaned_data["institutional_id"]
+        )
+        try:
+            with transaction.atomic():
+                user_fields = {
+                    "username": username,
+                    "email": form.cleaned_data["email"],
+                    "first_name": form.cleaned_data["first_name"].strip(),
+                    "last_name": form.cleaned_data["last_name"].strip(),
+                    "password": temporary_password,
+                }
+                if role == UserProfile.ROLE_ADMIN:
+                    user = User.objects.create_superuser(**user_fields)
+                else:
+                    user = User.objects.create_user(**user_fields)
+                profile = user.profile
+                profile.role = role
+                profile.institutional_id = form.cleaned_data["institutional_id"].strip()
+                profile.phone_number = form.cleaned_data["phone_number"].strip()
+                if role == UserProfile.ROLE_STUDENT:
+                    profile.programme = form.cleaned_data.get("programme")
+                    profile.department = profile.programme.department if profile.programme else None
+                    profile.current_level = form.cleaned_data.get("current_level") or ""
+                elif role == UserProfile.ROLE_LECTURER:
+                    profile.department = form.cleaned_data.get("department")
+                    profile.programme = None
+                    profile.current_level = ""
+                else:
+                    profile.department = None
+                    profile.programme = None
+                    profile.current_level = ""
+                profile.must_change_password = True
+                profile.created_by = request.user
+                profile.save()
+                record_audit_event(
+                    actor=request.user,
+                    event_type="account.created",
+                    object_type="user",
+                    object_id=user.pk,
+                    summary="An administrator created a user account.",
+                    metadata={"role": profile.role, "is_superuser": user.is_superuser},
+                )
+        except IntegrityError:
+            field = "username" if role == UserProfile.ROLE_ADMIN else "institutional_id"
+            form.add_error(
+                field,
+                "This username or institutional number was just assigned to another account. Refresh and try again.",
             )
-            profile = user.profile
-            profile.role = form.cleaned_data["role"]
-            profile.institutional_id = form.cleaned_data["institutional_id"].strip()
-            profile.phone_number = form.cleaned_data["phone_number"].strip()
-            if form.cleaned_data["role"] == UserProfile.ROLE_STUDENT:
-                profile.programme = form.cleaned_data.get("programme")
-                profile.department = profile.programme.department if profile.programme else None
-                profile.current_level = form.cleaned_data.get("current_level") or ""
-            else:
-                profile.department = form.cleaned_data.get("department")
-                profile.programme = None
-                profile.current_level = ""
-            profile.must_change_password = True
-            profile.created_by = request.user
-            profile.save()
-            record_audit_event(
-                actor=request.user,
-                event_type="account.created",
-                object_type="user",
-                object_id=user.pk,
-                summary="An administrator created a user account.",
-                metadata={"role": profile.role},
-            )
-
-        # Keep the one-time credential briefly in the server-side Django session,
-        # then redirect (POST/Redirect/GET) to avoid duplicate account creation
-        # if the administrator refreshes the confirmation page.
-        request.session["rollnexa_new_user_credentials"] = {
-            "user_id": user.pk,
-            "temporary_password": temporary_password,
-            "created_at": timezone.now().timestamp(),
-        }
-        return redirect("user_created")
+        else:
+            request.session["rollnexa_new_user_credentials"] = {
+                "user_id": user.pk,
+                "temporary_password": temporary_password,
+                "credential_type": "generated" if role == UserProfile.ROLE_ADMIN else "institutional_id",
+                "created_at": timezone.now().timestamp(),
+            }
+            return redirect("user_created")
 
     return render(request, "accounts/user_create.html", {"form": form})
 
@@ -275,7 +302,11 @@ def user_edit(request, user_id):
             target.first_name = form.cleaned_data["first_name"].strip()
             target.last_name = form.cleaned_data["last_name"].strip()
             target.email = form.cleaned_data["email"].strip().lower()
-            target.save(update_fields=["first_name", "last_name", "email"])
+            update_fields = ["first_name", "last_name", "email"]
+            if form.cleaned_data.get("username"):
+                target.username = form.cleaned_data["username"]
+                update_fields.append("username")
+            target.save(update_fields=update_fields)
             profile = target.profile
             profile.institutional_id = form.cleaned_data["institutional_id"].strip()
             profile.phone_number = form.cleaned_data["phone_number"].strip()
@@ -307,7 +338,7 @@ def user_created(request):
     if not credentials:
         return redirect("user_list")
 
-    # The temporary credential is retrievable for five minutes only.
+    # The initial credential is retrievable for five minutes only.
     if timezone.now().timestamp() - credentials.get("created_at", 0) > 300:
         return redirect("user_list")
 
@@ -318,6 +349,7 @@ def user_created(request):
         {
             "created_user": created_user,
             "temporary_password": credentials["temporary_password"],
+            "credential_type": credentials.get("credential_type", "generated"),
         },
     )
     add_never_cache_headers(response)

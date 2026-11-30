@@ -4,7 +4,7 @@
 <section class="dashboard-section">
     <div class="container dashboard-container">
         <div class="dashboard-heading">
-            <div><span class="eyebrow">SYSTEM ADMINISTRATION</span><h1>User management</h1><p>Create and manage student and lecturer accounts.</p></div>
+            <div><span class="eyebrow">SYSTEM ADMINISTRATION</span><h1>User management</h1><p>Create and manage student, lecturer and administrator accounts.</p></div>
             <div class="admin-actions"><a class="button button-secondary" href="{% url 'lecturer_management' %}">Lecturer management</a><a class="button button-primary" href="{% url 'user_create' %}">Create account <span aria-hidden="true">+</span></a></div>
         </div>
         <div class="panel-card">
@@ -14,6 +14,7 @@
                     <option value="">All roles</option>
                     <option value="student" {% if selected_role == "student" %}selected{% endif %}>Students</option>
                     <option value="lecturer" {% if selected_role == "lecturer" %}selected{% endif %}>Lecturers</option>
+                    <option value="admin" {% if selected_role == "admin" %}selected{% endif %}>Administrators</option>
                 </select>
                 <select name="status" aria-label="Filter by status">
                     <option value="">All statuses</option>
@@ -32,7 +33,7 @@
                         <td>{% if item.profile.programme %}{{ item.profile.programme.name }}{% elif item.profile.department %}{{ item.profile.department.name }}{% else %}—{% endif %}{% if item.profile.current_level %}<span class="table-subtext">{{ item.profile.current_level }} level</span>{% endif %}</td>
                         <td>{{ item.profile.institutional_id|default:"—" }}</td>
                         <td><span class="status-tag {% if item.is_active %}status-active{% else %}status-inactive{% endif %}">{% if item.is_active %}Active{% else %}Inactive{% endif %}</span></td>
-                        <td><div class="row-actions"><a class="text-action" href="{% url 'user_edit' item.pk %}">Edit</a><form method="post" action="{% url 'toggle_account_status' item.pk %}" class="inline-action">{% csrf_token %}<button class="text-action {% if item.is_active %}text-danger{% endif %}" type="submit">{% if item.is_active %}Deactivate{% else %}Activate{% endif %}</button></form></div></td>
+                        <td>{% if item.is_superuser %}<span class="table-subtext">Protected administrator account</span>{% else %}<div class="row-actions"><a class="text-action" href="{% url 'user_edit' item.pk %}">Edit</a><form method="post" action="{% url 'toggle_account_status' item.pk %}" class="inline-action">{% csrf_token %}<button class="text-action {% if item.is_active %}text-danger{% endif %}" type="submit">{% if item.is_active %}Deactivate{% else %}Activate{% endif %}</button></form></div>{% endif %}</td>
                     </tr>
                 {% endfor %}
                 </tbody></table></div>

@@ -42,6 +42,7 @@ interface FieldSpec {
     createOnly?: boolean;
     editOnly?: boolean;
     visibleWhen?: (values: Row) => boolean;
+    labelWhen?: (values: Row) => string;
     help?: string;
 }
 
@@ -130,7 +131,10 @@ function getResourceConfig(resource: string, role: string): ResourceConfig {
         users: {
             resource,
             title: "User management",
-            description: "Create, update and manage lecturer and student accounts. New accounts receive a temporary password that must be changed at first sign-in.",
+            description:
+                "Create and manage student, lecturer and administrator accounts. " +
+                "Student registration numbers and lecturer staff numbers become their usernames and initial passwords. " +
+                "All new accounts must change their initial password at first sign-in.",
             createLabel: "Create account",
             columns: [
                 { key: "full_name", label: "Name" },
@@ -143,16 +147,43 @@ function getResourceConfig(resource: string, role: string): ResourceConfig {
                 { key: "is_active", label: "Status" },
             ],
             fields: [
-                { name: "username", label: "Username", required: true, createOnly: true },
+                {
+                    name: "username",
+                    label: "Administrator username",
+                    required: true,
+                    createOnly: true,
+                    visibleWhen: (values) => values.role === "admin",
+                    help: "Administrator accounts use a designated username and a generated one-time password.",
+                },
                 { name: "first_name", label: "First name", required: true },
                 { name: "last_name", label: "Last name", required: true },
                 { name: "email", label: "Email address", type: "email", required: true },
-                { name: "role", label: "Account role", type: "select", required: true, createOnly: true, options: [
-                    { value: "student", label: "Student" },
-                    { value: "lecturer", label: "Lecturer" },
-                ] },
-                { name: "institutional_id", label: "Institutional ID" },
-                { name: "phone_number", label: "Phone number" },
+                {
+                    name: "role",
+                    label: "Account role",
+                    type: "select",
+                    required: true,
+                    createOnly: true,
+                    help: "System administrator accounts have full access to institutional settings and records.",
+                    options: [
+                        { value: "student", label: "Student" },
+                        { value: "lecturer", label: "Lecturer" },
+                        { value: "admin", label: "System administrator" },
+                    ],
+                },
+                {
+                    name: "institutional_id",
+                    label: "Institutional number",
+                    required: true,
+                    visibleWhen: (values) => values.role === "student" || values.role === "lecturer",
+                    labelWhen: (values) => (
+                        values.role === "student" ? "Registration number" : "Staff number"
+                    ),
+                    help:
+                        "On creation, this becomes the username and initial password. " +
+                        "If changed later, the username updates but the existing password is retained.",
+                },
+                { name: "phone_number", label: "Phone number", visibleWhen: (values) => values.role !== "admin" },
                 { name: "department", label: "Department", type: "select", optionKey: "departments", visibleWhen: (values) => values.role === "lecturer" },
                 { name: "programme", label: "Programme", type: "select", optionKey: "programmes", visibleWhen: (values) => values.role === "student" },
                 { name: "current_level", label: "Current level", type: "select", options: [{ value: "", label: "Select level" }, ...levels], visibleWhen: (values) => values.role === "student" },
@@ -238,6 +269,14 @@ function getResourceConfig(resource: string, role: string): ResourceConfig {
 }
 
 function formatCell(value: unknown, key: string): string {
+    if (key === "role") {
+        const roleLabels: Record<string, string> = {
+            admin: "System administrator",
+            lecturer: "Lecturer",
+            student: "Student",
+        };
+        return roleLabels[String(value)] ?? String(value ?? "—");
+    }
     if (key === "recording_method" && value === "dual_verified") return "Verified check-in";
     if (key === "recording_method" && value === "manual_exception") return "Approved alternative";
     if (typeof value === "boolean") {
@@ -386,12 +425,12 @@ function ResourceForm({
                                         </>
                                     ) : (
                                         <>
-                                            <span>{field.label}{field.required ? " *" : ""}</span>
+                                            <span>{field.labelWhen ? field.labelWhen(values) : field.label}{field.required ? " *" : ""}</span>
                                             {field.type === "textarea" ? (
                                                 <textarea id={inputId} rows={3} value={String(value)} required={field.required} aria-invalid={messages.length > 0} aria-describedby={messages.length ? errorId : undefined} onChange={(event) => updateValue(field.name, event.target.value)} />
                                             ) : field.type === "select" ? (
                                                 <select id={inputId} value={String(value)} required={field.required} aria-invalid={messages.length > 0} aria-describedby={messages.length ? errorId : undefined} onChange={(event) => updateValue(field.name, event.target.value)}>
-                                                    <option value="">Select {field.label.toLowerCase()}</option>
+                                                    <option value="">Select {(field.labelWhen ? field.labelWhen(values) : field.label).toLowerCase()}</option>
                                                     {choices.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
                                                 </select>
                                             ) : (
@@ -442,7 +481,17 @@ function extractFieldErrors(error: unknown): Record<string, string[]> {
     );
 }
 
-function TemporaryPasswordDialog({ password, onClose }: { password: string; onClose: () => void }) {
+function TemporaryPasswordDialog({
+    password,
+    username,
+    credentialType,
+    onClose,
+}: {
+    password: string;
+    username: string;
+    credentialType: "generated" | "institutional_id";
+    onClose: () => void;
+}) {
     const [copied, setCopied] = useState(false);
     const [copyError, setCopyError] = useState("");
 
@@ -465,9 +514,23 @@ function TemporaryPasswordDialog({ password, onClose }: { password: string; onCl
             <section className="workspace-password-dialog" role="dialog" aria-modal="true" aria-labelledby="temporary-password-title">
                 <div className="workspace-password-icon"><KeyRound size={27} /></div>
                 <span className="eyebrow">ACCOUNT CREATED SUCCESSFULLY</span>
-                <h2 id="temporary-password-title">Copy the temporary password</h2>
-                <p>The account is ready. Give this temporary password to the new user so they can sign in for the first time.</p>
-                <label className="workspace-password-label" htmlFor="temporary-password-value">Temporary password</label>
+                <h2 id="temporary-password-title">Account created successfully</h2>
+                <p>
+                    {credentialType === "institutional_id"
+                        ? "The registration number (for students) or staff number (for lecturers) is used as both the username and initial password."
+                        : "The administrator account has a generated one-time password. Share it through a secure channel."}
+                </p>
+                <label className="workspace-password-label" htmlFor="temporary-username-value">Username</label>
+                <input
+                    id="temporary-username-value"
+                    className="workspace-password-value"
+                    type="text"
+                    value={username}
+                    readOnly
+                    onFocus={(event) => event.currentTarget.select()}
+                    aria-label="Account username"
+                />
+                <label className="workspace-password-label" htmlFor="temporary-password-value">Initial password</label>
                 <input
                     id="temporary-password-value"
                     className="workspace-password-value"
@@ -481,13 +544,17 @@ function TemporaryPasswordDialog({ password, onClose }: { password: string; onCl
                 {copied && <div className="workspace-password-copied"><CheckCircle2 size={16} /> Password copied to clipboard.</div>}
                 <div className="workspace-password-warning">
                     <ShieldCheck size={17} />
-                    <span>This password is displayed only once. It cannot be retrieved after this window is closed. The user must change it at first sign-in.</span>
+                    <span>
+                        {credentialType === "institutional_id"
+                            ? "The institutional number is the initial password. The account holder must change it at first sign-in."
+                            : "This generated password is displayed only once and cannot be retrieved after this window is closed. The administrator must change it at first sign-in."}
+                    </span>
                 </div>
                 <div className="workspace-password-actions">
                     <button type="button" className="button button-outline" onClick={onClose}>Close</button>
                     <button type="button" className="button button-primary" onClick={() => void copyPassword()}>
                         {copied ? <Check size={16} /> : <Copy size={16} />}
-                        {copied ? "Copied" : "Copy temporary password"}
+                        {copied ? "Copied" : "Copy initial password"}
                     </button>
                 </div>
             </section>
@@ -714,6 +781,8 @@ function ResourceWorkspace({
     const [mutationSuccess, setMutationSuccess] = useState("");
     const [mutationFieldErrors, setMutationFieldErrors] = useState<Record<string, string[]>>({});
     const [temporaryPassword, setTemporaryPassword] = useState("");
+    const [credentialType, setCredentialType] = useState<"generated" | "institutional_id">("generated");
+    const [createdUsername, setCreatedUsername] = useState("");
     const [actionBusy, setActionBusy] = useState<number | null>(null);
     const navigate = useNavigate();
     const mutation = useMutation({
@@ -721,7 +790,7 @@ function ResourceWorkspace({
             const url = payload.item
                 ? `/api/v1/workspace/${config.resource}/${payload.item.id}/`
                 : `/api/v1/workspace/${config.resource}/`;
-            return apiRequest<{ item: Row; temporary_password?: string }>(url, {
+            return apiRequest<{ item: Row; temporary_password?: string; credential_type?: "generated" | "institutional_id" }>(url, {
                 method: payload.item ? "PATCH" : "POST",
                 body: JSON.stringify(payload.values),
             });
@@ -732,7 +801,11 @@ function ResourceWorkspace({
             setMutationError("");
             setMutationFieldErrors({});
             setMutationSuccess(config.resource === "users" ? "The user account was created successfully." : "The record was saved successfully.");
-            if (response.temporary_password) setTemporaryPassword(response.temporary_password);
+            if (response.temporary_password) {
+                setTemporaryPassword(response.temporary_password);
+                setCredentialType(response.credential_type ?? "generated");
+                setCreatedUsername(String(response.item.username ?? ""));
+            }
             void queryClient.invalidateQueries({ queryKey: ["workspace"] });
             void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
         },
@@ -809,6 +882,9 @@ function ResourceWorkspace({
 
     function rowActions(item: Row) {
         const actions: Array<{ label: string; action: string; tone?: string }> = [];
+        if (config.resource === "users" && item.is_superuser) {
+            return actions;
+        }
         if (config.resource === "users" || ["faculties", "departments", "programmes", "sessions", "semesters", "courses", "offerings"].includes(config.resource)) {
             if (config.fields) actions.push({ label: "Edit", action: "edit" });
             actions.push({ label: item.is_active ? "Deactivate" : "Activate", action: "toggle" });
@@ -916,7 +992,7 @@ function ResourceWorkspace({
                                                         {actionBusy === Number(item.id) ? <LoaderCircle size={13} className="workspace-spin" /> : entry.action === "edit" ? <Edit3 size={13} /> : null}{entry.label}
                                                     </button>
                                                 ))}
-                                                {!actions.length && <span className="workspace-no-action">—</span>}
+                                                {!actions.length && <span className="workspace-no-action">{config.resource === "users" && item.is_superuser ? "Protected" : "—"}</span>}
                                             </div></td>
                                         </tr>
                                     );
@@ -965,7 +1041,7 @@ function ResourceWorkspace({
                     />
                 )
             )}
-            {temporaryPassword && <TemporaryPasswordDialog password={temporaryPassword} onClose={() => setTemporaryPassword("")} />}
+            {temporaryPassword && <TemporaryPasswordDialog password={temporaryPassword} username={createdUsername} credentialType={credentialType} onClose={() => setTemporaryPassword("")} />}
         </>
     );
 }
@@ -1154,7 +1230,7 @@ export function WorkspacePage() {
             )}
             <div className="workspace-filter-row">
                 <label className="workspace-search"><Search size={17} /><input value={searchValue} onChange={(event) => setSearchValue(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { setSearch(searchValue); setPage(1); } }} placeholder={`Search ${config.title.toLowerCase()}…`} /><button type="button" onClick={() => { setSearch(searchValue); setPage(1); }}>Search</button></label>
-                {resource === "users" && <label className="workspace-filter-select"><UserRound size={15} /><select value={roleFilter} onChange={(event) => { setRoleFilter(event.target.value); setPage(1); }}><option value="">All account roles</option><option value="student">Students</option><option value="lecturer">Lecturers</option></select></label>}
+                {resource === "users" && <label className="workspace-filter-select"><UserRound size={15} /><select value={roleFilter} onChange={(event) => { setRoleFilter(event.target.value); setPage(1); }}><option value="">All account roles</option><option value="student">Students</option><option value="lecturer">Lecturers</option><option value="admin">Administrators</option></select></label>}
                 {(["users", "faculties", "departments", "programmes", "sessions", "semesters", "courses", "offerings", "assignments", "attendance-sessions", "attendance-monitor"].includes(resource)) && (
                     <label className="workspace-filter-select"><Filter size={15} /><select value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setPage(1); }}>
                         <option value="">All statuses</option>

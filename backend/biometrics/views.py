@@ -49,7 +49,7 @@ def _student_profile(request):
     if not profile or profile.role != UserProfile.ROLE_STUDENT:
         raise PermissionDenied("Only student accounts can use biometric enrolment and verification.")
     if profile.must_change_password:
-        raise PermissionDenied("Change your temporary password before using biometric verification.")
+        raise PermissionDenied("Change your initial password before using biometric verification.")
     return profile
 
 

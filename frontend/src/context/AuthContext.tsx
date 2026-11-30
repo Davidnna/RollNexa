@@ -23,6 +23,7 @@ export interface RollNexaUser {
 interface SessionResponse {
     authenticated: boolean;
     user: RollNexaUser | null;
+    adminSetupAvailable?: boolean;
 }
 
 interface LoginResponse extends SessionResponse {
@@ -33,6 +34,7 @@ interface AuthContextValue {
     user: RollNexaUser | null;
     isAuthenticated: boolean;
     isLoading: boolean;
+    adminSetupAvailable: boolean;
     login: (username: string, password: string) => Promise<RollNexaUser>;
     logout: () => Promise<void>;
     refreshSession: () => Promise<void>;
@@ -71,6 +73,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                 authenticated: false,
                 user: null,
             });
+            void queryClient.invalidateQueries({ queryKey: ["auth", "session"] });
             queryClient.removeQueries({ queryKey: ["dashboard"] });
         },
     });
@@ -79,6 +82,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         user: sessionQuery.data?.user ?? null,
         isAuthenticated: Boolean(sessionQuery.data?.authenticated && sessionQuery.data.user),
         isLoading: sessionQuery.isLoading,
+        adminSetupAvailable: Boolean(sessionQuery.data?.adminSetupAvailable),
         login: async (username, password) => {
             const response = await loginMutation.mutateAsync({ username, password });
             if (!response.user) {

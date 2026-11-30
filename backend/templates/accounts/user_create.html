@@ -5,12 +5,12 @@
     <div class="auth-card auth-card-wide">
         <span class="eyebrow">SYSTEM ADMINISTRATION</span>
         <h1>Create an account</h1>
-        <p class="auth-intro">Create a student or lecturer account. RollNexa will generate a temporary password that must be changed at first sign-in.</p>
+        <p class="auth-intro">Create a student, lecturer or administrator account. Students and lecturers use their registration or staff number as their username and initial password. Administrator accounts receive a generated one-time password.</p>
         <form method="post" class="auth-form">
             {% csrf_token %}
             {% if form.non_field_errors %}<div class="form-error-summary">{{ form.non_field_errors }}</div>{% endif %}
             {% for field in form %}
-                <div class="field-group" {% if field.name == "department" %}data-role-field="lecturer"{% elif field.name == "programme" or field.name == "current_level" %}data-role-field="student"{% endif %}>
+                <div class="field-group" {% if field.name == "department" %}data-role-field="lecturer"{% elif field.name == "programme" or field.name == "current_level" %}data-role-field="student"{% elif field.name == "username" %}data-role-field="admin"{% elif field.name == "institutional_id" %}data-role-field="student lecturer"{% endif %}>
                     <label for="{{ field.id_for_label }}">{{ field.label }}</label>
                     {{ field }}
                     {% if field.help_text %}<span class="field-help">{{ field.help_text }}</span>{% endif %}

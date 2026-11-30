@@ -11,8 +11,10 @@ User = get_user_model()
 class AdminCreateAccountForm(forms.Form):
     username = forms.CharField(
         max_length=150,
-        label="Username",
-        widget=forms.TextInput(attrs={"autocomplete": "off", "placeholder": "e.g. ada.okafor"}),
+        required=False,
+        label="Administrator username",
+        help_text="Administrators use a designated username and a generated one-time password.",
+        widget=forms.TextInput(attrs={"autocomplete": "off", "placeholder": "e.g. system.admin"}),
     )
     first_name = forms.CharField(max_length=150, label="First name")
     last_name = forms.CharField(max_length=150, label="Last name")
@@ -21,14 +23,19 @@ class AdminCreateAccountForm(forms.Form):
         choices=[
             (UserProfile.ROLE_STUDENT, "Student"),
             (UserProfile.ROLE_LECTURER, "Lecturer"),
+            (UserProfile.ROLE_ADMIN, "System administrator"),
         ],
         label="Account role",
+        help_text="System administrator accounts have full access to institutional settings and records.",
     )
     institutional_id = forms.CharField(
         max_length=60,
         required=False,
-        label="Institutional ID",
-        help_text="Optional at this stage. We can align this with the university's ID format later.",
+        label="Registration number / staff number",
+        help_text=(
+            "For students, enter the registration number. For lecturers, enter the staff number. "
+            "It becomes the username and initial password."
+        ),
     )
     phone_number = forms.CharField(max_length=30, required=False, label="Phone number")
     department = forms.ModelChoiceField(
@@ -46,16 +53,70 @@ class AdminCreateAccountForm(forms.Form):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields["department"].queryset = Department.objects.filter(is_active=True, faculty__is_active=True).select_related("faculty").order_by("name")
-        self.fields["programme"].queryset = Programme.objects.filter(is_active=True, department__is_active=True, department__faculty__is_active=True).select_related("department").order_by("name")
+        self.fields["department"].queryset = Department.objects.filter(
+            is_active=True,
+            faculty__is_active=True,
+        ).select_related("faculty").order_by("name")
+        self.fields["programme"].queryset = Programme.objects.filter(
+            is_active=True,
+            department__is_active=True,
+            department__faculty__is_active=True,
+        ).select_related("department").order_by("name")
 
     def clean(self):
         cleaned = super().clean()
         role = cleaned.get("role")
         department = cleaned.get("department")
         programme = cleaned.get("programme")
+        institutional_id = (cleaned.get("institutional_id") or "").strip()
+
+        if role in {UserProfile.ROLE_STUDENT, UserProfile.ROLE_LECTURER}:
+            if not institutional_id:
+                label = "registration number" if role == UserProfile.ROLE_STUDENT else "staff number"
+                account_holder = "student" if role == UserProfile.ROLE_STUDENT else "lecturer"
+                self.add_error(
+                    "institutional_id",
+                    f"Enter the {account_holder}'s {label}.",
+                )
+            else:
+                cleaned["institutional_id"] = institutional_id
+                cleaned["username"] = institutional_id
+                if User.objects.filter(username__iexact=institutional_id).exists():
+                    self.add_error(
+                        "institutional_id",
+                        "An account already uses this registration or staff number.",
+                    )
+                elif UserProfile.objects.filter(
+                    role__in=[UserProfile.ROLE_STUDENT, UserProfile.ROLE_LECTURER],
+                    institutional_id__iexact=institutional_id,
+                ).exists():
+                    self.add_error(
+                        "institutional_id",
+                        "This institutional number is already assigned to an account of this type.",
+                    )
+
+        elif role == UserProfile.ROLE_ADMIN:
+            username = (cleaned.get("username") or "").strip()
+            if not username:
+                self.add_error("username", "Enter a username for the administrator account.")
+            elif User.objects.filter(username__iexact=username).exists():
+                self.add_error("username", "This username is already in use.")
+            else:
+                cleaned["username"] = username
+            cleaned["institutional_id"] = ""
+            if department:
+                self.add_error("department", "Administrator accounts are not assigned to an academic department.")
+            if programme:
+                self.add_error("programme", "Administrator accounts are not assigned to a student programme.")
+            if cleaned.get("current_level"):
+                self.add_error("current_level", "Current level applies to student accounts only.")
+
         if role == UserProfile.ROLE_STUDENT:
-            if Programme.objects.filter(is_active=True, department__is_active=True, department__faculty__is_active=True).exists() and not programme:
+            if Programme.objects.filter(
+                is_active=True,
+                department__is_active=True,
+                department__faculty__is_active=True,
+            ).exists() and not programme:
                 self.add_error("programme", "Select the student's programme.")
             if department:
                 self.add_error("department", "Student academic assignment is determined by the selected programme.")
@@ -66,13 +127,8 @@ class AdminCreateAccountForm(forms.Form):
                 self.add_error("programme", "Lecturer accounts are assigned to a department, not a student programme.")
             if cleaned.get("current_level"):
                 self.add_error("current_level", "Current level applies to student accounts only.")
-        return cleaned
 
-    def clean_username(self):
-        username = self.cleaned_data["username"].strip()
-        if User.objects.filter(username__iexact=username).exists():
-            raise forms.ValidationError("This username is already in use.")
-        return username
+        return cleaned
 
     def clean_email(self):
         email = self.cleaned_data["email"].strip().lower()
@@ -85,7 +141,12 @@ class AdminUpdateAccountForm(forms.Form):
     first_name = forms.CharField(max_length=150, label="First name")
     last_name = forms.CharField(max_length=150, label="Last name")
     email = forms.EmailField(label="Email address")
-    institutional_id = forms.CharField(max_length=60, required=False, label="Institutional ID")
+    institutional_id = forms.CharField(
+        max_length=60,
+        required=False,
+        label="Institutional ID",
+        help_text="Changing this value also changes the username. The existing password is retained.",
+    )
     phone_number = forms.CharField(max_length=30, required=False, label="Phone number")
     department = forms.ModelChoiceField(
         queryset=Department.objects.none(), required=False, label="Department",
@@ -136,6 +197,27 @@ class AdminUpdateAccountForm(forms.Form):
 
     def clean(self):
         cleaned = super().clean()
+        institutional_id = (cleaned.get("institutional_id") or "").strip()
+        if self.profile.role in {UserProfile.ROLE_STUDENT, UserProfile.ROLE_LECTURER}:
+            if self.profile.institutional_id and not institutional_id:
+                self.add_error("institutional_id", "An existing registration or staff number cannot be cleared.")
+            elif institutional_id and institutional_id != self.profile.institutional_id:
+                if User.objects.filter(username__iexact=institutional_id).exclude(pk=self.user.pk).exists():
+                    self.add_error("institutional_id", "An account already uses this registration or staff number.")
+                elif UserProfile.objects.filter(
+                    role__in=[UserProfile.ROLE_STUDENT, UserProfile.ROLE_LECTURER],
+                    institutional_id__iexact=institutional_id,
+                ).exclude(pk=self.profile.pk).exists():
+                    self.add_error(
+                        "institutional_id",
+                        "This institutional number is already assigned to another account.",
+                    )
+                else:
+                    cleaned["institutional_id"] = institutional_id
+                    cleaned["username"] = institutional_id
+            else:
+                cleaned["institutional_id"] = institutional_id
+
         if self.profile.role == UserProfile.ROLE_STUDENT:
             if Programme.objects.filter(is_active=True, department__is_active=True, department__faculty__is_active=True).exists() and not cleaned.get("programme"):
                 self.add_error("programme", "Select the student's programme.")

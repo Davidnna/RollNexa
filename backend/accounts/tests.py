@@ -47,22 +47,23 @@ class RollNexaAccountTests(TestCase):
         response = self.client.post(
             reverse("user_create"),
             {
-                "username": "lecturer01",
                 "first_name": "Ada",
                 "last_name": "Okafor",
                 "email": "ada@example.test",
                 "role": UserProfile.ROLE_LECTURER,
-                "institutional_id": "LEC-001",
+                "institutional_id": "LEC/001",
                 "phone_number": "",
             },
         )
         self.assertRedirects(response, reverse("user_created"), fetch_redirect_response=False)
         confirmation = self.client.get(reverse("user_created"))
         self.assertEqual(confirmation.status_code, 200)
-        self.assertContains(confirmation, "TEMPORARY PASSWORD")
-        lecturer = User.objects.get(username="lecturer01")
+        self.assertContains(confirmation, "INITIAL PASSWORD")
+        self.assertContains(confirmation, "LEC/001")
+        lecturer = User.objects.get(username="LEC/001")
         self.assertEqual(lecturer.profile.role, UserProfile.ROLE_LECTURER)
         self.assertTrue(lecturer.profile.must_change_password)
+        self.assertTrue(lecturer.check_password("LEC/001"))
         self.assertEqual(lecturer.profile.created_by, self.admin)
         self.assertTrue(AuditEvent.objects.filter(
             actor=self.admin,
@@ -79,7 +80,7 @@ class RollNexaAccountTests(TestCase):
         response = self.client.post(
             reverse("user_create"),
             {
-                "username": "student02", "first_name": "Ada", "last_name": "Okafor",
+                "first_name": "Ada", "last_name": "Okafor",
                 "email": "student02@example.test", "role": UserProfile.ROLE_STUDENT,
                 "institutional_id": "STU-002", "phone_number": "", "programme": "",
                 "department": "", "current_level": "100",
@@ -109,6 +110,7 @@ class RollNexaAccountTests(TestCase):
         self.student.refresh_from_db()
         self.assertEqual(self.student.profile.programme, programme)
         self.assertEqual(self.student.profile.current_level, "400")
+        self.assertEqual(self.student.username, "STU-001")
 
     def test_student_profile_can_be_assigned_to_programme(self):
         faculty = Faculty.objects.create(code="SCI", name="Faculty of Science")
@@ -118,14 +120,16 @@ class RollNexaAccountTests(TestCase):
         response = self.client.post(
             reverse("user_create"),
             {
-                "username": "student03", "first_name": "Ada", "last_name": "Okafor",
+                "first_name": "Ada", "last_name": "Okafor",
                 "email": "student03@example.test", "role": UserProfile.ROLE_STUDENT,
                 "institutional_id": "STU-003", "phone_number": "", "programme": str(programme.pk),
                 "department": "", "current_level": "300",
             },
         )
         self.assertRedirects(response, reverse("user_created"), fetch_redirect_response=False)
-        student = User.objects.get(username="student03")
+        student = User.objects.get(username="STU-003")
+        self.assertTrue(student.check_password("STU-003"))
+        self.assertTrue(student.profile.must_change_password)
         self.assertEqual(student.profile.programme, programme)
         self.assertEqual(student.profile.department, department)
         self.assertEqual(student.profile.current_level, "300")
@@ -204,6 +208,76 @@ class RollNexaAccountTests(TestCase):
         self.assertEqual(assignment.removed_by, self.admin)
         self.assertIsNotNone(assignment.removed_at)
         self.assertContains(response, "1 active teaching assignment(s) were revoked")
+
+    def test_administrator_can_create_an_additional_administrator(self):
+        self.client.force_login(self.admin)
+        response = self.client.post(
+            reverse("user_create"),
+            {
+                "username": "second.admin",
+                "first_name": "Second",
+                "last_name": "Administrator",
+                "email": "second.admin@example.test",
+                "role": UserProfile.ROLE_ADMIN,
+                "institutional_id": "",
+                "phone_number": "",
+                "department": "",
+                "programme": "",
+                "current_level": "",
+            },
+        )
+
+        self.assertRedirects(response, reverse("user_created"), fetch_redirect_response=False)
+        created_admin = User.objects.get(username="second.admin")
+        self.assertTrue(created_admin.is_superuser)
+        self.assertTrue(created_admin.is_staff)
+        self.assertEqual(created_admin.profile.role, UserProfile.ROLE_ADMIN)
+        self.assertTrue(created_admin.profile.must_change_password)
+        self.assertEqual(created_admin.profile.created_by, self.admin)
+        self.assertTrue(AuditEvent.objects.filter(
+            actor=self.admin,
+            event_type="account.created",
+            object_type="user",
+            object_id=str(created_admin.pk),
+        ).exists())
+        credentials = self.client.session["rollnexa_new_user_credentials"]
+        self.assertTrue(created_admin.check_password(credentials["temporary_password"]))
+        self.assertEqual(credentials["credential_type"], "generated")
+        confirmation = self.client.get(reverse("user_created"))
+        self.assertEqual(confirmation.status_code, 200)
+        self.assertContains(confirmation, "generated initial password")
+
+    def test_new_administrator_must_change_password_before_admin_dashboard(self):
+        new_admin = User.objects.create_superuser(
+            username="forced.admin",
+            email="forced.admin@example.test",
+            password="Initial-Admin-Password-2026!",
+        )
+        new_admin.profile.must_change_password = True
+        new_admin.profile.save(update_fields=["must_change_password", "updated_at"])
+        self.client.force_login(new_admin)
+
+        api_response = self.client.get("/api/v1/workspace/users/")
+        self.assertEqual(api_response.status_code, 403)
+        self.assertIn("initial password", api_response.json()["detail"])
+
+        response = self.client.get(reverse("admin_dashboard"))
+        self.assertRedirects(response, reverse("password_change"))
+
+    @override_settings(BOOTSTRAP_ADMIN_TOKEN="test-bootstrap-token")
+    def test_login_session_exposes_initial_admin_setup_only_when_available(self):
+        self.admin.delete()
+        response = self.client.get("/api/v1/auth/session/")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["adminSetupAvailable"])
+
+        User.objects.create_superuser(
+            username="first.setup.admin",
+            email="first.setup.admin@example.test",
+            password="A-Long-Test-Password-2026!",
+        )
+        response = self.client.get("/api/v1/auth/session/")
+        self.assertFalse(response.json()["adminSetupAvailable"])
 
     @override_settings(BOOTSTRAP_ADMIN_TOKEN="test-bootstrap-token")
     def test_one_time_admin_setup_creates_a_superuser(self):

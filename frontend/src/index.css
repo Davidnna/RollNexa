@@ -5237,3 +5237,30 @@ button:disabled {
     object-fit: contain;
 }
 
+
+.login-admin-setup {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem 0.6rem;
+    margin-top: 1.25rem;
+    padding: 0.9rem 1rem;
+    border: 1px solid var(--border, #dbe2ea);
+    border-radius: 0.85rem;
+    color: var(--text-secondary, #526078);
+    font-size: 0.875rem;
+}
+
+.login-admin-setup svg {
+    flex: 0 0 auto;
+}
+
+.login-admin-setup a {
+    color: var(--primary, #315bd6);
+    font-weight: 650;
+    text-decoration: none;
+}
+
+.login-admin-setup a:hover {
+    text-decoration: underline;
+}

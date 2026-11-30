@@ -5,14 +5,14 @@
     <div class="auth-card auth-card-wide">
         <span class="eyebrow">ACCOUNT CREATED</span>
         <h1>{{ created_user.get_full_name|default:created_user.username }}</h1>
-        <p class="auth-intro">The {{ created_user.profile.get_role_display|lower }} account has been created. Copy the temporary password now and provide it to the account holder through a secure channel.</p>
+        <p class="auth-intro">The {{ created_user.profile.get_role_display|lower }} account has been created. {% if credential_type == "institutional_id" %}The registration number (for students) or staff number (for lecturers) is used as both the username and initial password.{% else %}Copy the generated initial password now and provide it to the administrator through a secure channel.{% endif %}</p>
         <div class="credential-panel">
             <span class="credential-label">USERNAME</span>
             <strong>{{ created_user.username }}</strong>
-            <span class="credential-label">TEMPORARY PASSWORD</span>
+            <span class="credential-label">INITIAL PASSWORD</span>
             <div class="credential-value"><code id="temporary-password">{{ temporary_password }}</code><button type="button" class="copy-button" data-copy-target="temporary-password">Copy</button></div>
         </div>
-        <div class="form-notice"><strong>Important:</strong> This temporary password is shown only in this response. The user will be required to change it at first sign-in. It is not emailed automatically.</div>
+        <div class="form-notice"><strong>Important:</strong> {% if credential_type == "institutional_id" %}The institutional number is the initial password. The account holder must change it at first sign-in.{% else %}This generated password is shown only in this response. The administrator must change it at first sign-in. It is not emailed automatically.{% endif %}</div>
         <div class="hero-actions">
             <a class="button button-primary" href="{% url 'user_list' %}">Return to user management</a>
             <a class="button button-secondary" href="{% url 'user_create' %}">Create another account</a>

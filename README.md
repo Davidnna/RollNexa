@@ -1,6 +1,6 @@
-# RollNexa 1.1.9
+# RollNexa 1.2.0
 
-**Version 1.1.9 improves mobile biometric camera framing. The preview and uploaded verification frames preserve the full camera sensor image instead of cropping it to the display viewport. The camera preview frame follows the actual stream aspect ratio, reducing apparent magnification and unnecessary distance from the phone.**
+**Version 1.2.0 streamlines account provisioning for students and lecturers, adds controlled creation of additional system administrators, and exposes the secure one-time first-administrator setup from the login page.**
 
 **Academic management and dual-verification attendance.**
 
@@ -22,8 +22,12 @@ The public website and authenticated React application are served from the same 
 
 ### System administrator workspace
 
-- Lecturer and student account management.
-- Prominent one-time temporary-password dialog after successful account creation.
+- Student, lecturer and system administrator account management.
+- Student usernames and initial passwords are generated from registration numbers.
+- Lecturer usernames and initial passwords are generated from staff numbers.
+- Additional administrator accounts receive a generated one-time password and are required to change it at first sign-in.
+- A secure, one-time first-administrator setup link appears on the login page only when a bootstrap token is configured and no administrator exists.
+- Initial-credential confirmation dialog after successful account creation.
 - Faculty, department and programme management.
 - Academic session and semester management.
 - Course catalogue and course offering management.
@@ -140,6 +144,19 @@ Biometric data used for unique identification is sensitive personal data. For Ni
 | Student | View and register for eligible courses, scan attendance QR Codes, manage biometric consent/enrolment, complete facial verification and review attendance history. |
 
 The administrator role is represented by Django superuser accounts. Lecturer and student roles are stored on `UserProfile`. Django API views and domain services enforce permissions. Hiding an action in React is not treated as an access-control mechanism. Django Administration is diagnostic and read-only for user, academic, attendance and biometric records; account and academic changes must go through the audited application workflows. Group administration is not exposed.
+
+### Account provisioning and initial credentials
+
+| Account type | Username | Initial password | First sign-in |
+| --- | --- | --- | --- |
+| Student | Registration number | Registration number | Password change required |
+| Lecturer | Staff number | Staff number | Password change required |
+| Additional system administrator | Username selected by the creating administrator | Random one-time password | Password change required |
+| First system administrator | Username selected during one-time setup | Strong password selected during setup | No forced change; the password is set by the administrator |
+
+Registration and staff numbers are treated as institutional identifiers and must be unique as usernames. They may contain the slash characters commonly used in institutional registration numbers. When an administrator later changes a student's registration number or a lecturer's staff number, RollNexa updates that account's username to match; the existing password is retained. Because the initial credentials are predictable, the application immediately restricts newly provisioned accounts to the password-change workflow. Login throttling and server-side role checks remain in force. Institutions should communicate institutional numbers through their established identity-verification process and should not treat the initial password as a long-term secret.
+
+The first system administrator is created through `/setup/initial-admin/`. The route is available only when `BOOTSTRAP_ADMIN_TOKEN` is configured and no superuser exists. Generate a high-entropy token (for example, `python -c "import secrets; print(secrets.token_urlsafe(32))"`), set it in the deployment environment, and use the link shown on the login page. After creating the first administrator, remove the bootstrap token from the deployment environment. Additional administrators are created by an authenticated system administrator through User Management; administrator accounts are listed but protected from ordinary user-edit and status-toggle actions.
 
 ## 5. Technology stack
 
@@ -287,6 +304,7 @@ export DEBUG=True
 export SECRET_KEY='replace-with-a-long-local-development-secret'
 export DATABASE_URL='postgresql://USER:PASSWORD@HOST:5432/DATABASE'
 export ALLOWED_HOSTS='localhost,127.0.0.1'
+export BOOTSTRAP_ADMIN_TOKEN='optional-one-time-local-setup-token'
 export BIOMETRIC_CONSENT_POLICY_VERSION='1.1'
 export BIOMETRIC_FACE_MATCH_THRESHOLD='0.363'
 export BIOMETRIC_FACE_DETECTION_THRESHOLD='0.75'
@@ -301,6 +319,7 @@ $env:DEBUG = "True"
 $env:SECRET_KEY = "replace-with-a-long-local-development-secret"
 $env:DATABASE_URL = "postgresql://USER:PASSWORD@HOST:5432/DATABASE"
 $env:ALLOWED_HOSTS = "localhost,127.0.0.1"
+$env:BOOTSTRAP_ADMIN_TOKEN = "optional-one-time-local-setup-token"
 $env:BIOMETRIC_CONSENT_POLICY_VERSION = "1.1"
 $env:BIOMETRIC_FACE_MATCH_THRESHOLD = "0.363"
 $env:BIOMETRIC_FACE_DETECTION_THRESHOLD = "0.75"
@@ -397,7 +416,7 @@ The Dockerfile builds the React application, installs Python dependencies, downl
 Build locally:
 
 ```bash
-docker build -t rollnexa:1.1.9 .
+docker build -t rollnexa:1.2.0 .
 ```
 
 Before deploying to Render:
@@ -437,7 +456,7 @@ npm --prefix frontend run typecheck
 npm --prefix frontend run build
 ```
 
-Build the container with `docker build -t rollnexa:1.1.9 .`. The repository currently pins direct frontend dependencies in `frontend/package.json` but does not include a generated `package-lock.json`; generate and commit one through the hosted CI artifact or a network-enabled dependency-resolution environment to make transitive frontend dependency resolution reproducible.
+Build the container with `docker build -t rollnexa:1.2.0 .`. The repository currently pins direct frontend dependencies in `frontend/package.json` but does not include a generated `package-lock.json`; generate and commit one through the hosted CI artifact or a network-enabled dependency-resolution environment to make transitive frontend dependency resolution reproducible.
 
 - Keep the production database and biometric encryption key backed up under separate access controls.
 - Production defaults enforce HTTPS redirects and one-year HSTS. `/healthz` and `/readyz` are exempt from Django's redirect so Render health probes can reach them; the application routes are not exempt.
@@ -537,6 +556,22 @@ The 1.1.7 deployment built successfully and Gunicorn logged that it was listenin
 
 The source-level checks confirm that the configuration is internally consistent. A successful hosted deployment must still be confirmed by Render detecting port `10000`, completing the `/readyz` health check and reporting the service live.
 
+### Version 1.2.0 — Institutional credentials and administrator provisioning
+
+- Student usernames and initial passwords now use the student's registration number.
+- Lecturer usernames and initial passwords now use the lecturer's staff number.
+- Student registration numbers and lecturer staff numbers are required during account creation and checked for conflicts before an account is created.
+- All newly provisioned student and lecturer accounts must change their initial password before using the workspace.
+- System administrators can create additional administrator accounts from the existing User Management workspace. These accounts are Django superusers, receive a generated one-time password, and must change it at first sign-in.
+- Administrator accounts appear in the user directory and administrator role filter. Ordinary edit and activation controls remain unavailable for administrator accounts.
+- The existing token-protected first-administrator setup is now discoverable from the login page only when the bootstrap token is configured and no administrator exists.
+- Password-change enforcement now applies to temporary administrator accounts as well as students and lecturers, including direct API access.
+- Account creation remains audited. No model or database schema changes are required, so this release does not require a database migration.
+
+Git commit message:
+
+`Add institutional default credentials and administrator account provisioning`
+
 ### Version 1.1.9 — Mobile biometric camera framing
 
 Version 1.1.9 corrects camera framing during facial enrolment and attendance verification. The browser now sizes the preview frame to the actual camera stream aspect ratio, preserves the complete sensor image in the preview, and sends the complete camera frame to Django rather than cropping it to the CSS viewport. This avoids apparent magnification and loss of face context when a mobile browser supplies a camera stream whose aspect ratio differs from the requested portrait ratio. The face guide has also been adjusted to better represent the server's accepted face-size range. The server-side face-size and similarity checks remain unchanged. No database migration, stored-record change or biometric encryption-key change is required.
@@ -555,7 +590,7 @@ Version 1.1.9 corrects camera framing during facial enrolment and attendance ver
 
 ### Validation status
 
-The project owner confirmed that RollNexa 1.1.8 passed the deployment gate and deployed successfully. Version 1.1.9 is a source update for mobile biometric camera framing and must pass the repository's GitHub Actions checks and Render deployment before it is considered the deployed release. The 1.1.7 operational workflows and restore-script safeguards require actual execution against hosted production and isolated staging infrastructure; source-level validation alone does not establish that those exercises passed.
+The project owner confirmed that RollNexa 1.1.9 deployed successfully and that mobile facial enrolment and attendance verification passed real-device testing. Version 1.2.0 introduces account-provisioning changes and must pass the repository's GitHub Actions checks and Render deployment before it is considered the deployed release. The 1.1.7 operational workflows and restore-script safeguards require actual execution against hosted production and isolated staging infrastructure; source-level validation alone does not establish that those exercises passed.
 
 The following operations remain environment-dependent and must only be reported as passed after their workflow results are captured:
 

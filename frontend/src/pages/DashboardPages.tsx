@@ -201,7 +201,7 @@ export function PasswordChangePage() {
     return (
         <div className="dashboard-page narrow-dashboard-page">
             <div className="dashboard-page-heading"><div><span className="eyebrow">ACCOUNT SECURITY</span><h1>Change your password</h1><p>Choose a strong password that you do not use for another account.</p></div></div>
-            {user?.mustChangePassword && <div className="inline-alert inline-alert-info"><LockKeyhole size={18} /> Your administrator issued a temporary password. You must change it before continuing.</div>}
+            {user?.mustChangePassword && <div className="inline-alert inline-alert-info"><LockKeyhole size={18} /> Your initial password must be changed before you can continue.</div>}
             <form className="password-form-card" onSubmit={handleSubmit}>
                 {error && <div className="form-alert form-alert-error">{error}</div>}
                 {success && <div className="form-alert form-alert-success">{success}</div>}

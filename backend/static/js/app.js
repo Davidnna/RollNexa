@@ -36,7 +36,8 @@ document.querySelectorAll("[data-copy-target]").forEach((button) => {
     if (!role || !groups.length) return;
     const update = () => {
         groups.forEach((group) => {
-            const visible = group.dataset.roleField === role.value;
+            const allowedRoles = group.dataset.roleField.split(/\s+/);
+            const visible = allowedRoles.includes(role.value);
             group.hidden = !visible;
             group.querySelectorAll("input, select, textarea").forEach((field) => {
                 field.disabled = !visible;

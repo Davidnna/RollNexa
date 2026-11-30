@@ -18,7 +18,7 @@ def _profile_for_role(request, role):
     if not profile or profile.role != role:
         raise PermissionDenied("You do not have permission to use this attendance verification function.")
     if profile.must_change_password:
-        raise PermissionDenied("Change your temporary password before accessing attendance verification.")
+        raise PermissionDenied("Change your initial password before accessing attendance verification.")
     return profile
 
 

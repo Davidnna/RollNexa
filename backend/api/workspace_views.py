@@ -90,7 +90,9 @@ def _role_for(user):
     if user.is_superuser:
         return UserProfile.ROLE_ADMIN
     profile = getattr(user, "profile", None)
-    return profile.role if profile else None
+    if profile and profile.role in {UserProfile.ROLE_STUDENT, UserProfile.ROLE_LECTURER}:
+        return profile.role
+    return None
 
 
 def _require_roles(request, *roles):
@@ -98,7 +100,7 @@ def _require_roles(request, *roles):
         raise PermissionDenied("You do not have permission to access this workspace resource.")
     profile = getattr(request.user, "profile", None)
     if profile and profile.must_change_password:
-        raise PermissionDenied("Change your temporary password before accessing workspace data.")
+        raise PermissionDenied("Change your initial password before accessing workspace data.")
 
 
 def _form_errors(form):
@@ -170,6 +172,7 @@ def _user_data(user):
         "current_level": profile.current_level if profile else "",
         "must_change_password": profile.must_change_password if profile else False,
         "is_active": user.is_active,
+        "is_superuser": user.is_superuser,
         "joined_at": user.date_joined.isoformat(),
     }
 
@@ -389,7 +392,7 @@ def _get_queryset(resource, request):
         raise PermissionDenied("This workspace resource is not available.")
 
     if resource == "users":
-        return User.objects.filter(is_superuser=False).select_related(
+        return User.objects.select_related(
             "profile__department", "profile__programme"
         ).order_by("last_name", "first_name", "username")
     if resource in ACADEMIC_FORMS:
@@ -539,8 +542,10 @@ def _filter_queryset(resource, queryset, request):
         queryset = queryset.filter(is_active=(selected_status == "active"))
     if resource == "users":
         role = request.query_params.get("role", "").strip()
-        if role in {UserProfile.ROLE_STUDENT, UserProfile.ROLE_LECTURER}:
-            queryset = queryset.filter(profile__role=role)
+        if role == UserProfile.ROLE_ADMIN:
+            queryset = queryset.filter(is_superuser=True)
+        elif role in {UserProfile.ROLE_STUDENT, UserProfile.ROLE_LECTURER}:
+            queryset = queryset.filter(profile__role=role, is_superuser=False)
     if resource == "assignments" and selected_status in {"active", "history", "all"}:
         if selected_status == "active":
             queryset = queryset.filter(is_active=True)
@@ -926,26 +931,39 @@ class WorkspaceCollectionView(NoCacheAPIView):
             form = AdminCreateAccountForm(data)
             if not form.is_valid():
                 return _invalid_form(form)
-            temporary_password = secrets.token_urlsafe(14)
+            role = form.cleaned_data["role"]
+            temporary_password = (
+                secrets.token_urlsafe(18)
+                if role == UserProfile.ROLE_ADMIN
+                else form.cleaned_data["institutional_id"]
+            )
+            user_fields = {
+                "username": form.cleaned_data["username"],
+                "email": form.cleaned_data["email"],
+                "first_name": form.cleaned_data["first_name"].strip(),
+                "last_name": form.cleaned_data["last_name"].strip(),
+                "password": temporary_password,
+            }
             try:
                 with transaction.atomic():
-                    user = User.objects.create_user(
-                        username=form.cleaned_data["username"],
-                        email=form.cleaned_data["email"],
-                        first_name=form.cleaned_data["first_name"].strip(),
-                        last_name=form.cleaned_data["last_name"].strip(),
-                        password=temporary_password,
-                    )
+                    if role == UserProfile.ROLE_ADMIN:
+                        user = User.objects.create_superuser(**user_fields)
+                    else:
+                        user = User.objects.create_user(**user_fields)
                     profile = user.profile
-                    profile.role = form.cleaned_data["role"]
+                    profile.role = role
                     profile.institutional_id = form.cleaned_data["institutional_id"].strip()
                     profile.phone_number = form.cleaned_data["phone_number"].strip()
-                    if profile.role == UserProfile.ROLE_STUDENT:
+                    if role == UserProfile.ROLE_STUDENT:
                         profile.programme = form.cleaned_data.get("programme")
                         profile.department = profile.programme.department if profile.programme else None
                         profile.current_level = form.cleaned_data.get("current_level") or ""
-                    else:
+                    elif role == UserProfile.ROLE_LECTURER:
                         profile.department = form.cleaned_data.get("department")
+                        profile.programme = None
+                        profile.current_level = ""
+                    else:
+                        profile.department = None
                         profile.programme = None
                         profile.current_level = ""
                     profile.must_change_password = True
@@ -957,11 +975,18 @@ class WorkspaceCollectionView(NoCacheAPIView):
                         object_type="user",
                         object_id=user.pk,
                         summary="An administrator created a user account.",
-                        metadata={"role": profile.role},
+                        metadata={"role": profile.role, "is_superuser": user.is_superuser},
                     )
             except IntegrityError:
-                return Response({"detail": "The account could not be created because a unique value is already in use."}, status=400)
-            return Response({"item": _user_data(user), "temporary_password": temporary_password}, status=201)
+                return Response(
+                    {"detail": "The account could not be created because a unique value is already in use."},
+                    status=400,
+                )
+            return Response({
+                "item": _user_data(user),
+                "temporary_password": temporary_password,
+                "credential_type": "generated" if role == UserProfile.ROLE_ADMIN else "institutional_id",
+            }, status=201)
 
         if resource in ACADEMIC_FORMS:
             _require_roles(request, UserProfile.ROLE_ADMIN)
@@ -1116,7 +1141,11 @@ class WorkspaceDetailView(NoCacheAPIView):
                 item.first_name = form.cleaned_data["first_name"].strip()
                 item.last_name = form.cleaned_data["last_name"].strip()
                 item.email = form.cleaned_data["email"].strip().lower()
-                item.save(update_fields=["first_name", "last_name", "email"])
+                update_fields = ["first_name", "last_name", "email"]
+                if form.cleaned_data.get("username"):
+                    item.username = form.cleaned_data["username"]
+                    update_fields.append("username")
+                item.save(update_fields=update_fields)
                 profile = item.profile
                 profile.institutional_id = form.cleaned_data["institutional_id"].strip()
                 profile.phone_number = form.cleaned_data["phone_number"].strip()

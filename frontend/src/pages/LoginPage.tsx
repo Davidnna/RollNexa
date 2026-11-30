@@ -10,7 +10,7 @@ export function LoginPage() {
     const [showPassword, setShowPassword] = useState(false);
     const [error, setError] = useState("");
     const [submitting, setSubmitting] = useState(false);
-    const { isAuthenticated, isLoading, login, user } = useAuth();
+    const { adminSetupAvailable, isAuthenticated, isLoading, login, user } = useAuth();
     const navigate = useNavigate();
     const location = useLocation();
     const requestedDestination = (location.state as { from?: string } | null)?.from
@@ -68,7 +68,10 @@ export function LoginPage() {
                     <Link to="/" className="login-mobile-brand"><img src="/static/images/rollnexa-logo.svg" alt="RollNexa" /></Link>
                     <span className="eyebrow">WELCOME BACK</span>
                     <h2>Sign in to your account</h2>
-                    <p className="login-form-description">Enter the sign-in details provided by your institution.</p>
+                    <p className="login-form-description">
+                        New students use their registration number for both fields; new lecturers use their staff number.
+                        You must change the password after your first sign-in.
+                    </p>
                     <form className="login-form" onSubmit={handleSubmit}>
                         {error && <div className="form-alert form-alert-error" role="alert">{error}</div>}
                         <label htmlFor="username">Username</label>
@@ -102,6 +105,13 @@ export function LoginPage() {
                             {!submitting && <ArrowRight size={17} />}
                         </button>
                     </form>
+                    {adminSetupAvailable && (
+                        <div className="login-admin-setup">
+                            <ShieldCheck size={17} />
+                            <span>Setting up RollNexa for the first time?</span>
+                            <a href="/setup/initial-admin/">Create the first administrator</a>
+                        </div>
+                    )}
                     <div className="login-support-note"><ShieldCheck size={17} /><span>Need an account or password help? Contact your institution.</span></div>
                     <Link to="/" className="login-home-link">Return to public website</Link>
                 </div>

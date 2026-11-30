@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.contrib.auth import (
     authenticate,
     get_user_model,
@@ -48,7 +49,7 @@ def serialize_user(user):
     profile = getattr(user, "profile", None)
     if user.is_superuser:
         role = UserProfile.ROLE_ADMIN
-    elif profile:
+    elif profile and profile.role in {UserProfile.ROLE_STUDENT, UserProfile.ROLE_LECTURER}:
         role = profile.role
     else:
         role = None
@@ -128,11 +129,20 @@ class SessionView(NoCacheAPIView):
 
     def get(self, request):
         if not request.user.is_authenticated:
-            return Response({"authenticated": False, "user": None})
+            admin_setup_available = bool(
+                settings.BOOTSTRAP_ADMIN_TOKEN
+                and not User.objects.filter(is_superuser=True).exists()
+            )
+            return Response({
+                "authenticated": False,
+                "user": None,
+                "adminSetupAvailable": admin_setup_available,
+            })
 
         return Response({
             "authenticated": True,
             "user": serialize_user(request.user),
+            "adminSetupAvailable": False,
         })
 
 
@@ -199,14 +209,14 @@ class DashboardSummaryView(NoCacheAPIView):
         user = request.user
         profile = getattr(user, "profile", None)
 
-        if user.is_superuser:
-            return Response(self._admin_summary())
-
         if profile and profile.must_change_password:
             return Response(
-                {"detail": "Change your temporary password before accessing dashboard data."},
+                {"detail": "Change your initial password before accessing dashboard data."},
                 status=status.HTTP_403_FORBIDDEN,
             )
+
+        if user.is_superuser:
+            return Response(self._admin_summary())
 
         if profile and profile.role == UserProfile.ROLE_LECTURER:
             return Response(self._lecturer_summary(profile))
@@ -224,14 +234,30 @@ class DashboardSummaryView(NoCacheAPIView):
         users = User.objects.filter(is_superuser=False)
         students = UserProfile.objects.filter(role=UserProfile.ROLE_STUDENT, user__is_superuser=False)
         lecturers = UserProfile.objects.filter(role=UserProfile.ROLE_LECTURER, user__is_superuser=False)
-        recent_users = users.select_related("profile").order_by("-date_joined")[:6]
+        recent_users = User.objects.select_related("profile").order_by("-date_joined")[:6]
 
         return {
             "role": UserProfile.ROLE_ADMIN,
             "cards": [
                 {"key": "students", "label": "Students", "value": students.count(), "description": "Student accounts"},
-                {"key": "lecturers", "label": "Lecturers", "value": lecturers.count(), "description": "Lecturer accounts"},
-                {"key": "activeUsers", "label": "Active accounts", "value": users.filter(is_active=True).count(), "description": "Non-administrator accounts"},
+                {
+                    "key": "lecturers",
+                    "label": "Lecturers",
+                    "value": lecturers.count(),
+                    "description": "Lecturer accounts",
+                },
+                {
+                    "key": "activeUsers",
+                    "label": "Active accounts",
+                    "value": users.filter(is_active=True).count(),
+                    "description": "Student and lecturer accounts",
+                },
+                {
+                    "key": "administrators",
+                    "label": "Administrators",
+                    "value": User.objects.filter(is_superuser=True).count(),
+                    "description": "System administrator accounts",
+                },
                 {"key": "attendanceSessions", "label": "Attendance sessions", "value": AttendanceSession.objects.count(), "description": "All recorded sessions"},
             ],
             "academic": {

@@ -68,6 +68,34 @@ class SessionAuthenticationApiTests(TestCase):
         self.assertTrue(session_response.data["authenticated"])
         self.assertEqual(session_response.data["user"]["username"], "api.student")
 
+    def test_institutional_number_can_be_used_as_initial_username_and_password(self):
+        identifier = "REG/2026/0007"
+        institutional_user = User.objects.create_user(
+            username=identifier,
+            password=identifier,
+            first_name="New",
+            last_name="Student",
+        )
+        institutional_user.profile.institutional_id = identifier
+        institutional_user.profile.must_change_password = True
+        institutional_user.profile.save(update_fields=["institutional_id", "must_change_password", "updated_at"])
+        csrf_token = self.obtain_csrf_token()
+
+        response = self.client.post(
+            "/api/v1/auth/login/",
+            {"username": identifier, "password": identifier},
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf_token,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data["user"]["mustChangePassword"])
+        self.assertEqual(response.data["user"]["username"], identifier)
+
+        summary = self.client.get("/api/v1/dashboard/summary/")
+        self.assertEqual(summary.status_code, 403)
+        self.assertIn("initial password", summary.json()["detail"])
+
     def test_inactive_account_cannot_log_in(self):
         self.user.is_active = False
         self.user.save(update_fields=["is_active"])
@@ -175,7 +203,7 @@ class SessionAuthenticationApiTests(TestCase):
         response = self.client.get("/api/v1/dashboard/summary/")
 
         self.assertEqual(response.status_code, 403)
-        self.assertIn("Change your temporary password", response.data["detail"])
+        self.assertIn("initial password", response.data["detail"])
 
 
 class WorkspaceApiPermissionTests(TestCase):
@@ -220,6 +248,137 @@ class WorkspaceApiPermissionTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertGreaterEqual(response.data["count"], 2)
         self.assertIn("workspace.student", [item["username"] for item in response.data["results"]])
+
+    def test_administrator_can_create_lecturer_with_staff_number_credentials(self):
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.post(
+            "/api/v1/workspace/users/",
+            {
+                "first_name": "Grace",
+                "last_name": "Lecturer",
+                "email": "grace.staff@example.test",
+                "role": UserProfile.ROLE_LECTURER,
+                "institutional_id": "STAFF/2026/014",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        lecturer = User.objects.get(username="STAFF/2026/014")
+        self.assertTrue(lecturer.check_password("STAFF/2026/014"))
+        self.assertTrue(lecturer.profile.must_change_password)
+        self.assertEqual(response.data["credential_type"], "institutional_id")
+
+    def test_non_superuser_with_admin_profile_cannot_access_administrator_workspace(self):
+        impostor = User.objects.create_user(
+            username="profile.admin.impostor",
+            email="profile.admin.impostor@example.test",
+            password="Strong-Test-Password-2026!",
+        )
+        impostor.profile.role = UserProfile.ROLE_ADMIN
+        impostor.profile.save(update_fields=["role", "updated_at"])
+        self.client.force_authenticate(user=impostor)
+
+        response = self.client.get("/api/v1/workspace/users/")
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_lecturer_cannot_create_an_administrator_account(self):
+        self.client.force_authenticate(user=self.lecturer)
+
+        response = self.client.post(
+            "/api/v1/workspace/users/",
+            {
+                "username": "unauthorised.admin",
+                "first_name": "Unauthorised",
+                "last_name": "Administrator",
+                "email": "unauthorised.admin@example.test",
+                "role": UserProfile.ROLE_ADMIN,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(User.objects.filter(username="unauthorised.admin").exists())
+
+    def test_administrator_can_create_additional_superuser_from_workspace(self):
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.post(
+            "/api/v1/workspace/users/",
+            {
+                "username": "second.system.admin",
+                "first_name": "Second",
+                "last_name": "Administrator",
+                "email": "second.system.admin@example.test",
+                "role": UserProfile.ROLE_ADMIN,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        new_admin = User.objects.get(username="second.system.admin")
+        self.assertTrue(new_admin.is_superuser)
+        self.assertTrue(new_admin.is_staff)
+        self.assertEqual(new_admin.profile.role, UserProfile.ROLE_ADMIN)
+        self.assertTrue(new_admin.profile.must_change_password)
+        self.assertEqual(new_admin.profile.created_by, self.admin)
+        self.assertTrue(new_admin.check_password(response.data["temporary_password"]))
+        self.assertEqual(response.data["credential_type"], "generated")
+        self.assertTrue(AuditEvent.objects.filter(
+            actor=self.admin,
+            event_type="account.created",
+            object_type="user",
+            object_id=str(new_admin.pk),
+        ).exists())
+
+    def test_administrator_can_filter_and_list_administrator_accounts(self):
+        second_admin = User.objects.create_superuser(
+            username="listed.second.admin",
+            email="listed.second.admin@example.test",
+            password="Strong-Test-Password-2026!",
+        )
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.get("/api/v1/workspace/users/?role=admin")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(second_admin.username, [item["username"] for item in response.data["results"]])
+        row = next(item for item in response.data["results"] if item["username"] == second_admin.username)
+        self.assertTrue(row["is_superuser"])
+        self.assertEqual(row["role"], UserProfile.ROLE_ADMIN)
+
+    def test_temporary_administrator_cannot_access_dashboard_summary(self):
+        temporary_admin = User.objects.create_superuser(
+            username="temporary.admin",
+            email="temporary.admin@example.test",
+            password="Initial-Admin-Password-2026!",
+        )
+        temporary_admin.profile.must_change_password = True
+        temporary_admin.profile.save(update_fields=["must_change_password", "updated_at"])
+        self.client.force_authenticate(user=temporary_admin)
+
+        response = self.client.get("/api/v1/dashboard/summary/")
+
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("initial password", response.data["detail"])
+
+    def test_updating_institutional_number_keeps_username_aligned(self):
+        self.client.force_authenticate(user=self.admin)
+        original_password = "Strong-Test-Password-2026!"
+
+        response = self.client.patch(
+            f"/api/v1/workspace/users/{self.student.pk}/",
+            {"institutional_id": "REG/2026/0099"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.student.refresh_from_db()
+        self.assertEqual(self.student.username, "REG/2026/0099")
+        self.assertEqual(self.student.profile.institutional_id, "REG/2026/0099")
+        self.assertTrue(self.student.check_password(original_password))
 
     def test_lecturer_can_access_lecturer_course_workspace(self):
         self.client.force_authenticate(user=self.lecturer)
@@ -551,7 +710,7 @@ class AcademicWorkflowImprovementApiTests(TestCase):
         response = self.client.post(
             "/api/v1/workspace/users/",
             {
-                "username": self.student.username,
+                "institutional_id": self.student.username,
                 "first_name": "New",
                 "last_name": "Student",
                 "email": "new.student@example.test",
@@ -563,7 +722,7 @@ class AcademicWorkflowImprovementApiTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 400)
-        self.assertIn("username", response.data["errors"])
+        self.assertIn("institutional_id", response.data["errors"])
         self.assertIn("field errors", response.data["detail"])
 
     def test_user_creation_returns_one_time_temporary_password(self):
@@ -572,7 +731,7 @@ class AcademicWorkflowImprovementApiTests(TestCase):
         response = self.client.post(
             "/api/v1/workspace/users/",
             {
-                "username": "new.workflow.student",
+                "institutional_id": "REG/2026/002",
                 "first_name": "New",
                 "last_name": "Student",
                 "email": "new.workflow.student@example.test",
@@ -585,6 +744,8 @@ class AcademicWorkflowImprovementApiTests(TestCase):
 
         self.assertEqual(response.status_code, 201)
         self.assertTrue(response.data["temporary_password"])
-        created_user = User.objects.get(username="new.workflow.student")
-        self.assertTrue(created_user.check_password(response.data["temporary_password"]))
+        self.assertEqual(response.data["credential_type"], "institutional_id")
+        created_user = User.objects.get(username="REG/2026/002")
+        self.assertEqual(response.data["temporary_password"], "REG/2026/002")
+        self.assertTrue(created_user.check_password("REG/2026/002"))
         self.assertTrue(created_user.profile.must_change_password)

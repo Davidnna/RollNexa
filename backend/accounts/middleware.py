@@ -1,13 +1,18 @@
+from django.http import JsonResponse
 from django.shortcuts import redirect
 
 
 class ForcePasswordChangeMiddleware:
-    """
-    Require administrator-created accounts to change their temporary password
-    before using the rest of RollNexa.
-    """
+    """Require newly provisioned accounts to change their initial password."""
 
-    allowed_url_names = {"password_change", "logout"}
+    allowed_url_names = {
+        "password_change",
+        "logout",
+        "api_csrf",
+        "api_session",
+        "api_logout",
+        "api_password_change",
+    }
 
     def __init__(self, get_response):
         self.get_response = get_response
@@ -17,8 +22,6 @@ class ForcePasswordChangeMiddleware:
 
     def process_view(self, request, view_func, view_args, view_kwargs):
         match = getattr(request, "resolver_match", None)
-        # Clear a pending one-time password if the administrator navigates
-        # away from its confirmation page.
         if request.session.get("rollnexa_new_user_credentials") and (
             not match or match.url_name != "user_created"
         ):
@@ -34,19 +37,26 @@ class ForcePasswordChangeMiddleware:
             "/terms/",
             "/login/",
         }
-        if request.path.startswith("/api/") or request.path == "/app" or request.path.startswith("/app/") or request.path in frontend_paths:
+        if request.path == "/app" or request.path.startswith("/app/") or request.path in frontend_paths:
             return None
 
         user = getattr(request, "user", None)
-        if not user or not user.is_authenticated or user.is_superuser:
+        if not user or not user.is_authenticated:
             return None
 
         profile = getattr(user, "profile", None)
         if not profile or not profile.must_change_password:
             return None
 
-        match = getattr(request, "resolver_match", None)
         if match and match.url_name in self.allowed_url_names:
             return None
+
+        if request.path.startswith("/api/"):
+            response = JsonResponse(
+                {"detail": "Change your initial password before using this part of RollNexa."},
+                status=403,
+            )
+            response["Cache-Control"] = "no-store, private"
+            return response
 
         return redirect("password_change")
